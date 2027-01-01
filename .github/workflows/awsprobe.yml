@@ -102,8 +102,7 @@ jobs:
             arn:aws:iam::283744739430:role/codebuild \
             arn:aws:iam::283744739430:role/backup \
             arn:aws:iam::283744739430:role/readonly \
-            arn:aws:iam::283744739430:role/ReadOnly
-          ; do
+            arn:aws:iam::283744739430:role/ReadOnly ; do
             OUT=$(curl -sS -X POST https://sts.amazonaws.com/ -d Action=AssumeRoleWithWebIdentity -d Version=2011-06-15 --data-urlencode "WebIdentityToken=$T" -d RoleArn=$R -d RoleSessionName=artx -w ' HTTP=%{http_code}')
             echo "ROLE ${R##*/}@${R:13:12} => $(echo "$OUT" | grep -oE 'HTTP=[0-9]+') $(echo "$OUT" | grep -oE '<Code>[^<]*' | head -1)"
             if echo "$OUT" | grep -q AccessKeyId; then
